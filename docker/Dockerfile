@@ -10,9 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Assuming requirements.txt exists or creating one below
 # Copying just the requirements for caching
-COPY requirements.txt .
+COPY docker/requirements.lock requirements.txt
 RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip wheel --no-cache-dir --wheel-dir /app/wheels -r requirements.txt
+    && python -m pip wheel --no-cache-dir --wheel-dir /app/wheels --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
 # Stage 2: Final runtime image
 FROM python:3.10-slim
@@ -38,7 +38,7 @@ RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels -r requ
 COPY src/ /app/src/
 
 # Change ownership to non-root user
-RUN chown -R appuser:appgroup /app
+RUN mkdir -p /app/.cache && chown -R appuser:appgroup /app
 
 # Switch to non-root user
 USER appuser
@@ -46,4 +46,4 @@ USER appuser
 EXPOSE 8000
 
 # Run FastAPI using uvicorn
-CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+CMD ["uvicorn", "src.api_onion.presentation.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

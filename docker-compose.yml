@@ -6,12 +6,13 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     ports:
-      - "8000:8000"
+      - "8001:8000"
     environment:
       - MLFLOW_TRACKING_URI=http://mlflow:5000
       - HF_HOME=/app/.cache
     volumes:
       - ./models:/app/models:ro
+      - hf_cache:/app/.cache
     depends_on:
       - prometheus
       - mlflow
@@ -74,3 +75,5 @@ services:
       - "--path.rootfs=/rootfs"
       - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)(|/)"
 
+volumes:
+  hf_cache:
