@@ -6,3 +6,4 @@ metadata:
 data:
   MODEL_VERSION: "staging"
   ENVIRONMENT: "production"
+  HF_HOME: "/app/.cache"

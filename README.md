@@ -172,7 +172,7 @@ The default Compose API serves the **legacy** API on port 8000 and mounts `./mod
 
 Other Compose ports include MLflow 5000, Prometheus 9090, Grafana 3000, and Loki 3100. Monitoring images use moving tags and several services assume Linux host mounts. Bind/restrict operational ports and configure credentials before any nonlocal use.
 
-Kubernetes files under `k8s/` are examples, not a turnkey inference deployment. They define two replicas and an HPA but do not mount the required checkpoint/cache. The legacy image does not expose the `/metrics` endpoint referenced by monitoring annotations, and resource limits need measurement with a real model. Resolve these gaps and configure registry/image availability before applying them to a cluster.
+Kubernetes runs locally on kind: `bash k8s/kind-up.sh` (needs `kind`, `kubectl` and the `staj-api` image from `docker compose build api`). It mounts `./models` into the node, serves the API at `localhost:8090`, installs metrics-server for the HPA, and opens the Kubernetes Dashboard through `kubectl proxy` on port 8002. Pods request 1 GiB and are limited to 2 GiB of memory, which fits the BERT checkpoint; the first start downloads the base model from Hugging Face.
 
 ## Roadmap
 

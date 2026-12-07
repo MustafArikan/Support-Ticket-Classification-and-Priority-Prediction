@@ -10,4 +10,6 @@ spec:
     - protocol: TCP
       port: 80
       targetPort: 8000
+      # Fixed so kind can map it to localhost:8090 (see k8s/kind-up.sh).
+      nodePort: 30080
   type: LoadBalancer

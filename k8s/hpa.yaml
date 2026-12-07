@@ -9,7 +9,10 @@ spec:
     kind: Deployment
     name: support-ticket-api
   minReplicas: 2
-  maxReplicas: 10
+  # 4 x ~1.2 GiB pods is what a 16 GB laptop can hold next to the Compose stack; raise on a real cluster.
+  maxReplicas: 4
+  # CPU only: a model server's memory is the loaded weights and does not fall with more pods,
+  # so a memory target kept scaling out (2 -> 4 pods observed on kind) without relieving anything.
   metrics:
   - type: Resource
     resource:
@@ -17,9 +20,3 @@ spec:
       target:
         type: Utilization
         averageUtilization: 70
-  - type: Resource
-    resource:
-      name: memory
-      target:
-        type: Utilization
-        averageUtilization: 80

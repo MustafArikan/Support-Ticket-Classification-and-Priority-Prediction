@@ -29,12 +29,25 @@ spec:
         - configMapRef:
             name: api-config
         resources:
+          # Idle BERT pod uses ~800 MiB. A 1Gi request put the HPA memory metric at 79%/80%,
+          # one step from scaling out pods that start at the same ratio (runaway to 10 pods).
           requests:
-            memory: "256Mi"
-            cpu: "250m"
-          limits:
-            memory: "512Mi"
+            memory: "1536Mi"
             cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2"
+        volumeMounts:
+        - name: models
+          mountPath: /app/models
+          readOnly: true
+        startupProbe:
+          # First start downloads the base BERT weights; give it up to 5 minutes.
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 10
+          failureThreshold: 30
         livenessProbe:
           httpGet:
             path: /health
@@ -47,3 +60,9 @@ spec:
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10
+      volumes:
+      - name: models
+        # Mounted into the kind node from ./models by k8s/kind-up.sh (models are not baked into the image).
+        hostPath:
+          path: /models
+          type: Directory
