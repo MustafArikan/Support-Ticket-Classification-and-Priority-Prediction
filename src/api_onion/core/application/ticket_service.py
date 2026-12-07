@@ -11,7 +11,7 @@ class TicketService:
         text_clean = ticket.text.strip()
 
         # Predict via the port
-        result_dict = self.model.predict(text_clean)
+        result_dict = self.model.predict(text_clean, explain=ticket.explain)
 
         # Return Domain Entity
         return PredictionResult(

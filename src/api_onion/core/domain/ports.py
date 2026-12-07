@@ -4,5 +4,5 @@ from typing import Dict, Any
 
 class ModelInterface(ABC):
     @abstractmethod
-    def predict(self, text: str) -> Dict[str, Any]:
+    def predict(self, text: str, explain: bool = False) -> Dict[str, Any]:
         pass

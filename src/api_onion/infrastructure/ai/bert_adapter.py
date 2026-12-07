@@ -79,7 +79,7 @@ class BertModelAdapter(ModelInterface):
             logger.error(f"Failed to load BERT model: {e}")
             self.is_loaded = False
 
-    def predict(self, text: str):
+    def predict(self, text: str, explain: bool = False):
         if not self.is_loaded:
             raise Exception("Model is not loaded.")
 
@@ -102,11 +102,8 @@ class BertModelAdapter(ModelInterface):
 
         avg_confidence = float(confidence_sum / 2)
 
-        # Determine if we should use SHAP or LIME (e.g., based on length or randomly, or compute both and combine)
-        # We will compute both to provide a comprehensive explanation, or choose one for speed.
-        # Let's implement SHAP using shap.Explainer and LIME using LimeTextExplainer properly.
-
-        explain_words = self._explain(text, result)
+        # SHAP/LIME takes seconds on CPU, so only run it when the caller asks
+        explain_words = self._explain(text, result) if explain else {}
 
         result["confidence"] = avg_confidence
         result["explainability"] = explain_words
