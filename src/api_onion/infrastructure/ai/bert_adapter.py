@@ -127,16 +127,18 @@ class BertModelAdapter(ModelInterface):
 
     @staticmethod
     def _aggregate_shap(tokens, values_for_pred):
+        # The SHAP text masker splits words into subword pieces and marks a word's end with
+        # trailing whitespace ("fat", "ura "), so join pieces until whitespace before scoring.
         shap_word_scores = {}
-        for token, val in zip(tokens, values_for_pred):
-            # Clean up subword tokens (e.g., ## or whitespace markers depending on tokenizer)
-            clean_token = token.replace("##", "").strip()
-            if len(clean_token) > 2 and abs(val) > 0.01:
-                # Accumulate scores for subwords forming a word
-                if clean_token in shap_word_scores:
-                    shap_word_scores[clean_token] += abs(val)
-                else:
-                    shap_word_scores[clean_token] = abs(val)
+        word, score = "", 0.0
+        for i, (token, val) in enumerate(zip(tokens, values_for_pred)):
+            word += token.replace("##", "")
+            score += abs(float(val))
+            if token.endswith((" ", "\n")) or i == len(tokens) - 1:
+                clean = word.strip().strip(".,;:!?()'\"")
+                if len(clean) > 2 and score > 0.01:
+                    shap_word_scores[clean] = shap_word_scores.get(clean, 0.0) + score
+                word, score = "", 0.0
         return shap_word_scores
 
     def _explain(self, text, result):
@@ -169,7 +171,8 @@ class BertModelAdapter(ModelInterface):
             )
 
             # Compute SHAP values
-            shap_values = shap_explainer([text])
+            # max_evals=500 took ~28 s on CPU for a long Turkish ticket; 200 keeps it near 13 s.
+            shap_values = shap_explainer([text], max_evals=200)
 
             # Extract top words from SHAP
             # shap_values.values shape: (1, num_tokens, num_classes)
@@ -210,7 +213,7 @@ class BertModelAdapter(ModelInterface):
 
             # Use a proper number of samples for LIME to be accurate
             exp = lime_explainer.explain_instance(
-                text, lime_predictor, num_features=3, num_samples=500
+                text, lime_predictor, num_features=3, num_samples=150
             )
 
             for word, score in exp.as_list():

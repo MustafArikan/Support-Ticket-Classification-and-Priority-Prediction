@@ -16,7 +16,8 @@ def get_ticket_service():
 
 
 @router.post("/predict", response_model=PredictionResult)
-async def predict_ticket(ticket: Ticket, service=Depends(get_ticket_service)):
+# Sync on purpose: FastAPI runs it in a worker thread, so a slow SHAP call no longer blocks /health.
+def predict_ticket(ticket: Ticket, service=Depends(get_ticket_service)):
     try:
         return service.classify_ticket(ticket)
     except Exception as e:
