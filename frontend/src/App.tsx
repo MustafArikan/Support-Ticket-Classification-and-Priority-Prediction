@@ -1,32 +1,144 @@
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Send, CheckCircle, AlertCircle, AlertTriangle, Settings, Upload, Activity, Download, Moon, Sun, Globe, ChevronLeft, ChevronRight, Beaker, LayoutDashboard, Box, ExternalLink, Server, Zap } from 'lucide-react';
+import { Upload, Download, Moon, Sun, X, ExternalLink } from 'lucide-react';
 import Papa from 'papaparse';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001'; 
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001';
+const PREDICT_URL = `${API_URL}/api/v1/tickets/predict`;
+
+// Served checkpoint == MLflow run "bert_multitask_v2" (registry: customer_ticket_bert_multitask v2, alias staging).
+const MODEL_NAME = 'bert_multitask_v2';
+const SERVICES = [
+  { name: 'MLflow', url: 'http://localhost:5000/#/experiments/3/runs/aae802d570a34233804d81b41eea6da0' },
+  { name: 'Prometheus', url: 'http://localhost:9090/targets' },
+  { name: 'Grafana', url: 'http://localhost:3000' },
+  { name: 'Kubernetes', url: 'http://localhost:8002/api/v1/namespaces/kubernetes-dashboard/services/https:kubernetes-dashboard:/proxy/' },
+];
+
+type ExLang = 'tr' | 'en' | 'de';
+
+// Checked against the live model: each one returns the category/priority in the label.
+const EXAMPLES: { lang: ExLang; label: Record<Lang, string>; text: string }[] = [
+  { lang: 'tr', label: { tr: 'Laptop dondu', en: 'Frozen laptop' }, text: 'şu anda Asus dizüstü bilgisayarıma bağlanamadığım için çok endişeliyim, sistem tamamen yanıt vermiyor! Son birkaç dakikadır tüm uygulamalar dondu ve ekran mavi hat alıp kapanıyor. Lütfen bu acil durumun nedenini hemen kontrol edip çözmeyi rica ederim.' },
+  { lang: 'en', label: { tr: 'Giriş hatası', en: 'Login error' }, text: 'An error occurred during login, which is preventing access. This could be due to recent system updates. Despite clearing the cache and attempting password resets, the issue remains unresolved. Assistance is needed to resolve the login issue.' },
+  { lang: 'tr', label: { tr: 'Beklenmedik ücret', en: 'Unexpected charge' }, text: 'Merhaba, Hesabımda son bir saat içinde beklenmedik, fatura dışı bir işlem yansıdı. Bu ücret Turkcell internet paketi kullanımını kapsamıyor çünkü aboneliğim henüz yenilenmedi. Ödemeyi kullandığım kredi kartından yapılan bu tutar acil olarak iptal edilmelidir ve detaylı raporu bekliyorum.' },
+  { lang: 'en', label: { tr: 'Fatura tutarsızlığı', en: 'Billing discrepancy' }, text: 'I am facing billing discrepancies for several products. This might be due to recent system updates or integration issues. Despite trying to reconcile transactions and verify my account settings, the issues still persist. Could you please look into this matter and provide a resolution as soon as possible?' },
+  { lang: 'tr', label: { tr: 'İade bekliyor', en: 'Waiting for refund' }, text: 'Lenovo ThinkPad ürünlerimi geri gönderdiğimde yaklaşık bir hafta oldu, hâlâ ne olacak diye endişe ediyorum. İademi onaylayan ve para transferi yapacak fatura numarasını verdiğinizde çok mutlu olurum çünkü bu durum benim için acil bir sorun. Lütfen durumu en kısa sürede güncelleyebilir misiniz?' },
+  { lang: 'tr', label: { tr: 'Personel politikası', en: 'Staff policy' }, text: 'Merhaba, Mevzuatlar bölümünde çalışanların kişisel cihazları (benim durumumda bir Garmin akıllı saat) kullanımıyla ilgili güncel politikanızı görmek isterdim. Özellikle güvenlik prosedürleriyle uyumlu olup olmadığını da belirtirseniz sevinirim. Teşekkürler.' },
+  { lang: 'tr', label: { tr: 'Kurumsal teklif', en: 'Business quote' }, text: "şu anda İzmir'de ofisiniz açılmak üzereyiz ve ekibimize 'Turkcell internet paketi'ni sunacağınız en uygun kurumsal koşulları öğrenmemiz gerekiyor. Özellikle yüksek indirimli giriş seviyesi seçenekleriniz var mı? Bunu sabaha kadar netleştirebilmek için lütfen detaylı liste gönderin." },
+  { lang: 'en', label: { tr: 'Bulut kesintisi', en: 'Cloud outage' }, text: 'Support Team, We are currently experiencing a major outage on the cloud platform that is disrupting our SaaS solutions. This interruption is affecting our business functions, and we urgently need assistance to resolve the problem. Kindly provide us with an update on the status and an estimated timeline for recovery. We appreciate your prompt attention to this urgent matter.' },
+  { lang: 'en', label: { tr: 'Projektör bağlantısı', en: 'Projector connection' }, text: "We are facing connectivity problems with the BenQ TK850 Projector during presentations. The issue might be related to compatibility conflicts with the projector devices. We have attempted to reboot and reconfigure the network settings, but the problem continues to persist. We need assistance to resolve this issue to prevent any disruptions to our brand's growth efforts." },
+  { lang: 'en', label: { tr: 'Ek ücretli fatura', en: 'Extra charges invoice' }, text: 'Received an unexpected invoice with additional charges. This might have occurred due to a billing error or miscommunication. So far, we have reviewed the contract and requested clarification from the billing department. We would appreciate it if you could look into the matter and provide a revised invoice with an explanation of the additional charges.' },
+  { lang: 'en', label: { tr: 'Entegrasyon talebi', en: 'Integration request' }, text: 'Request to integrate Adobe Sign and Grammarly into the project management platform. Integration will streamline document signing and proofreading processes, significantly enhancing productivity and efficiency. The combined capabilities will facilitate seamless collaboration, automated workflows, and improved communication among team members.' },
+  { lang: 'de', label: { tr: 'Sistem hatası', en: 'System failure' }, text: 'Einen kritischen Systemfehler erlitten, der die Kernfunktionen mehrerer Plattformen, einschließlich Monday.com auf AWS, beeinträchtigt. Der Fehler entstand wahrscheinlich durch unerwartete Serverlast-Peak-Verwendungstage. Die betroffenen Server wurden neu gestartet und vorübergehende Caches geleert, aber der Problemstillstand besteht weiterhin. Das Team arbeitet dringend daran, den Fehler so schnell wie möglich zu beheben.' },
+  { lang: 'de', label: { tr: 'Fatura farkı', en: 'Invoice mismatch' }, text: 'Ich habe eine unerwartete Rechnungsabweichung erhalten, die Unsicherheiten bei meinen Konten verursacht hat. Es könnte daran liegen, dass unsere Abonnementerneuerungen nicht korrekt verknüpft wurden. Ich habe bereits meine Rechnungen gründlich durchgesehen und den Support kontaktiert, aber der Fehler bleibt ungeklärt. Ich benötige Hilfe, um die Abweichung schnellstmöglich zu beheben und weitere Komplikationen zu vermeiden.' },
+  { lang: 'de', label: { tr: 'Pazarlama entegrasyonu', en: 'Marketing integration' }, text: 'Sehr geehrter Kundendienst, ich bin daran interessiert, die Integration von ActiveCampaign mit PDFfiller durchzuführen, um die Marketingautomatisierung und Markenentwicklung zu optimieren. Könnten Sie mir Details dazu geben, wie die Integration realisiert werden kann? Ich möchte die notwendigen Schritte kennenlernen sowie die potenziellen Vorteile und Herausforderungen verstehen. Vielen Dank im Voraus für Ihre Unterstützung.' },
+  { lang: 'de', label: { tr: 'Entegrasyon sorusu', en: 'Integration question' }, text: 'Kontaktieren Sie uns, um mehr über die SaaS-Fähigkeiten zu erfahren, insbesondere in Bezug auf die Integration von WooCommerce und OBS Studio. Könnten Sie mehr Informationen über die Unterstützung und die Dienste der Plattform erhalten? Wir schätzen es, wenn Sie uns über die Einrichtung, Anpassung und die verfügbaren Dokumentationen mit Unterstützungshilfen informieren.' },
+];
+
+type Lang = 'tr' | 'en';
+type Explain = Record<string, number> | null | undefined;
+type Prediction = { text: string; category: string; priority: string; confidence: number; explainability?: Explain; date?: string };
+
+const COPY = {
+  tr: {
+    product: 'Talep Yönlendirme',
+    tagline: 'Müşteri mesajını okur, hangi birime gideceğini ve ne kadar acil olduğunu söyler.',
+    single: 'Tek mesaj', batch: 'Dosyadan toplu', history: 'Geçmiş',
+    message: 'Müşteri mesajı',
+    placeholder: 'Mesajı buraya yapıştırın ya da aşağıdaki örneklerden birini seçin.',
+    examples: 'Hızlı test',
+    analyze: 'Yönlendir', analyzing: 'Yönlendiriliyor',
+    emptyText: 'Bir mesaj yazın ya da örneklerden birini seçin.',
+    emptyHint: 'Sonuç burada bir yönlendirme fişi olarak çıkar.',
+    routeTo: 'Yönlendirilecek birim',
+    priority: 'Öncelik', confidence: 'Model güveni',
+    confidenceNote: 'kategori ve önceliğin ortalaması',
+    why: 'Kararı en çok etkileyen kelimeler',
+    explaining: 'Açıklama hesaplanıyor. SHAP ve LIME CPU üzerinde 10–20 saniye sürer, sonuç yukarıda hazır.',
+    noExplain: 'Bu mesaj için belirgin bir kelime katkısı bulunamadı.',
+    model: 'Model',
+    category: 'Kategori', text: 'Mesaj', date: 'Tarih',
+    upload: '.csv veya .txt dosyası seçin',
+    uploadHint: 'CSV için "text", "body" ya da "mesaj" sütunu okunur; TXT için her satır bir mesajdır.',
+    processing: 'Mesajlar yönlendiriliyor', download: 'Sonuçları CSV indir', another: 'Başka dosya yükle',
+    rows: 'mesaj', clear: 'Geçmişi temizle', emptyHistory: 'Henüz yönlendirilen mesaj yok. İlk mesajı "Tek mesaj" sekmesinden gönderin.',
+    empty: 'Önce bir mesaj yazın.', serverError: 'API yanıt vermedi. Docker servislerinin çalıştığını kontrol edin.',
+    fileError: 'Dosya okunamadı. UTF-8 kodlu bir .csv ya da .txt seçin.',
+    apiOk: 'API hazır', apiDown: 'API kapalı', apiLoading: 'Model yükleniyor',
+    services: 'Altyapı', theme: 'Temayı değiştir', open: 'Detayı aç',
+  },
+  en: {
+    product: 'Ticket Routing',
+    tagline: 'Reads a customer message and says which team should handle it and how urgent it is.',
+    single: 'One message', batch: 'Batch from file', history: 'History',
+    message: 'Customer message',
+    placeholder: 'Paste a message here or pick one of the examples below.',
+    examples: 'Quick test',
+    analyze: 'Route it', analyzing: 'Routing',
+    emptyText: 'Write a message or pick an example.',
+    emptyHint: 'The result prints here as a routing slip.',
+    routeTo: 'Route to',
+    priority: 'Priority', confidence: 'Model confidence',
+    confidenceNote: 'average of category and priority',
+    why: 'Words that drove the decision',
+    explaining: 'Computing the explanation. SHAP and LIME take 10–20 seconds on CPU; the result above is final.',
+    noExplain: 'No strong word contribution found for this message.',
+    model: 'Model',
+    category: 'Category', text: 'Message', date: 'Date',
+    upload: 'Choose a .csv or .txt file',
+    uploadHint: 'CSV reads a "text", "body" or "message" column; TXT treats each line as a message.',
+    processing: 'Routing messages', download: 'Download results as CSV', another: 'Upload another file',
+    rows: 'messages', clear: 'Clear history', emptyHistory: 'No routed messages yet. Send the first one from "One message".',
+    empty: 'Write a message first.', serverError: 'The API did not respond. Check that the Docker services are running.',
+    fileError: 'Could not read the file. Choose a UTF-8 .csv or .txt.',
+    apiOk: 'API ready', apiDown: 'API down', apiLoading: 'Model loading',
+    services: 'Infrastructure', theme: 'Toggle theme', open: 'Open details',
+  },
+};
+
+const TR_LABELS: Record<string, string> = {
+  'Account Management': 'Hesap ve personel', 'Billing': 'Fatura ve ödeme', 'General Inquiry': 'Genel bilgi',
+  'Refund': 'İade', 'Technical Issue': 'Teknik sorun',
+  critical: 'Kritik', high: 'Yüksek', medium: 'Orta', low: 'Düşük',
+};
+const EN_LABELS: Record<string, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
+
+const PRIORITY_BG: Record<string, string> = {
+  critical: 'bg-p-critical', high: 'bg-p-high', medium: 'bg-p-medium', low: 'bg-p-low',
+};
+const PRIORITY_TEXT: Record<string, string> = {
+  critical: 'text-p-critical', high: 'text-p-high', medium: 'text-p-medium', low: 'text-p-low',
+};
+
+function errorMessage(err: any, fallback: string) {
+  const d = err?.response?.data?.detail;
+  if (Array.isArray(d)) return d[0]?.msg || fallback;
+  return typeof d === 'string' ? d : fallback;
+}
 
 function App() {
-  const [text, setText] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
-  const [health, setHealth] = useState<string>('checking');
-  const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState<'single' | 'batch' | 'history'>('single');
-  
-  // UI States
+  const [lang, setLang] = useState<Lang>('tr');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [lang, setLang] = useState<'tr' | 'en'>('tr');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [modalData, setModalData] = useState<any>(null);
+  const [tab, setTab] = useState<'single' | 'batch' | 'history'>('single');
+  const [health, setHealth] = useState<'checking' | 'ok' | 'loading' | 'down'>('checking');
 
-  // Batch states
+  const [text, setText] = useState('');
+  const [exLang, setExLang] = useState<ExLang>('tr');
+  const [loading, setLoading] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  const [result, setResult] = useState<Prediction | null>(null);
+  const [error, setError] = useState('');
+  const requestId = useRef(0);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [batchResults, setBatchResults] = useState<any[]>([]);
-  const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0 });
+  const [batch, setBatch] = useState<Prediction[]>([]);
+  const [batchErrors, setBatchErrors] = useState(0);
+  const [progress, setProgress] = useState({ current: 0, total: 0 });
   const [isBatching, setIsBatching] = useState(false);
 
-  // History state
-  const [history, setHistory] = useState<any[]>(() => {
+  const [modal, setModal] = useState<(Prediction & { loadingExplain?: boolean }) | null>(null);
+  const [history, setHistory] = useState<Prediction[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('ticketHistory') || '[]');
     } catch {
@@ -34,141 +146,114 @@ function App() {
     }
   });
 
-  useEffect(() => {
-    localStorage.setItem('ticketHistory', JSON.stringify(history));
-  }, [history]);
+  const t = COPY[lang];
+  const label = (v: string) => (lang === 'tr' ? TR_LABELS[v] : EN_LABELS[v]) || v;
+
+  useEffect(() => localStorage.setItem('ticketHistory', JSON.stringify(history)), [history]);
+  useEffect(() => { document.documentElement.classList.toggle('dark', theme === 'dark'); }, [theme]);
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
 
   useEffect(() => {
-    if (modalData && !modalData.Explainability && !modalData.isLoadingExplain) {
-      setModalData((prev: any) => ({ ...prev, isLoadingExplain: true }));
-      axios.post(`${API_URL}/api/v1/tickets/predict`, { text: modalData.Text, explain: true })
-        .then(res => {
-          const newExplainability = res.data.explainability;
-          setModalData((prev: any) => prev?.Text === modalData.Text ? { ...prev, Explainability: newExplainability, isLoadingExplain: false } : prev);
-          
-          // Update history if it exists there
-          setHistory(prev => prev.map(item => 
-            item.text === modalData.Text ? { ...item, explainability: newExplainability } : item
-          ));
-          
-          // Update batch results if it exists there
-          setBatchResults(prev => prev.map(item => 
-            item.Text === modalData.Text ? { ...item, Explainability: newExplainability } : item
-          ));
-        })
-        .catch(err => {
-          console.error(err);
-          setModalData((prev: any) => prev?.Text === modalData.Text ? { ...prev, isLoadingExplain: false } : prev);
-        });
-    }
-  }, [modalData?.Text]);
-
-  useEffect(() => {
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  }, [theme]);
-
-  useEffect(() => {
-    axios.get(`${API_URL}/health`)
-      .then(() => setHealth('ok'))
-      .catch(() => setHealth('error'));
+    const check = () =>
+      axios.get(`${API_URL}/health`, { timeout: 4000 })
+        .then(r => setHealth(r.data?.model_loaded ? 'ok' : 'loading'))
+        .catch(() => setHealth('down'));
+    check();
+    const id = setInterval(check, 15000);
+    return () => clearInterval(id);
   }, []);
 
+  // Keep every copy of a message (history, batch rows) in sync once its explanation arrives.
+  const storeExplanation = (msg: string, explainability: Explain) => {
+    setHistory(prev => prev.map(h => (h.text === msg ? { ...h, explainability } : h)));
+    setBatch(prev => prev.map(b => (b.text === msg ? { ...b, explainability } : b)));
+  };
+
   const handleAnalyze = async () => {
-    if (text.trim().length === 0) {
-      setError(lang === 'tr' ? 'Lütfen bir metin girin.' : 'Please enter some text.');
+    const msg = text.trim();
+    if (!msg) {
+      setError(t.empty);
       return;
     }
+    const id = ++requestId.current;
     setError('');
     setLoading(true);
+    setExplaining(false);
     try {
-      const res = await axios.post(`${API_URL}/api/v1/tickets/predict`, { text, explain: true });
-      setResult(res.data);
-      
-      const newEntry = {
-        text,
-        category: res.data.category,
-        priority: res.data.priority,
-        confidence: res.data.confidence,
-        explainability: res.data.explainability,
-        date: new Date().toISOString()
-      };
-      setHistory(prev => [newEntry, ...prev].slice(0, 15));
-      
-    } catch (err: any) {
-      setError(err.response?.data?.detail?.[0]?.msg || err.response?.data?.detail || (lang === 'tr' ? 'Sunucu hatası' : 'Server error'));
-    } finally {
+      // Fast path first: the prediction is ~50 ms, SHAP on CPU is several seconds.
+      const res = await axios.post(PREDICT_URL, { text: msg });
+      if (id !== requestId.current) return;
+      const pred: Prediction = { text: msg, ...res.data, explainability: undefined, date: new Date().toISOString() };
+      setResult(pred);
+      setHistory(prev => [pred, ...prev].slice(0, 15));
       setLoading(false);
+
+      setExplaining(true);
+      const ex = await axios.post(PREDICT_URL, { text: msg, explain: true });
+      if (id !== requestId.current) return;
+      setResult(prev => (prev ? { ...prev, explainability: ex.data.explainability } : prev));
+      storeExplanation(msg, ex.data.explainability);
+    } catch (err) {
+      if (id === requestId.current) {
+        setError(errorMessage(err, t.serverError));
+        // A failed explain call must not leave the slip stuck on "computing".
+        setResult(prev => (prev && prev.explainability === undefined ? { ...prev, explainability: null } : prev));
+      }
+    } finally {
+      if (id === requestId.current) {
+        setLoading(false);
+        setExplaining(false);
+      }
     }
   };
 
-  const handleStartService = (service: string, url: string) => {
-    axios.post(`${API_URL}/api/v1/system/start`, { service })
-      .catch(err => console.error("Service start error:", err));
-    window.open(url, '_blank');
+  const openModal = (p: Prediction) => {
+    setModal({ ...p, loadingExplain: p.explainability === undefined });
+    if (p.explainability !== undefined) return;
+    axios.post(PREDICT_URL, { text: p.text, explain: true })
+      .then(res => {
+        setModal(prev => (prev?.text === p.text ? { ...prev, explainability: res.data.explainability, loadingExplain: false } : prev));
+        storeExplanation(p.text, res.data.explainability);
+      })
+      .catch(() => setModal(prev => (prev?.text === p.text ? { ...prev, explainability: null, loadingExplain: false } : prev)));
   };
 
   const processBatchFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     setIsBatching(true);
-    setBatchResults([]);
+    setBatch([]);
+    setBatchErrors(0);
     setError('');
-
     try {
-      const textContent = await file.text();
+      const content = await file.text();
       let lines: string[] = [];
-
-      if (file.name.endsWith('.csv')) {
-        const parsed = Papa.parse(textContent, { header: true, skipEmptyLines: true });
-        if (parsed.data.length > 0) {
-          const firstRow = parsed.data[0] as Record<string, string>;
-          let textCol = Object.keys(firstRow).find(c => ['body', 'text', 'description', 'talepler', 'mesaj', 'icerik'].includes(c.toLowerCase()));
-          if (!textCol) textCol = Object.keys(firstRow)[0];
-          
-          lines = (parsed.data as any[]).map(row => row[textCol!]).filter(t => t && String(t).trim().length > 0);
-        }
+      if (file.name.toLowerCase().endsWith('.csv')) {
+        const parsed = Papa.parse<Record<string, string>>(content, { header: true, skipEmptyLines: true });
+        const cols = parsed.meta.fields || [];
+        const col = cols.find(c => ['body', 'text', 'message', 'description', 'talepler', 'mesaj', 'icerik'].includes(c.trim().toLowerCase())) || cols[0];
+        lines = parsed.data.map(row => row[col]).filter(v => v && String(v).trim());
       } else {
-        lines = textContent.split('\n').filter(line => line.trim().length > 0);
+        lines = content.split('\n').filter(l => l.trim());
       }
+      setProgress({ current: 0, total: lines.length });
 
-      setBatchProgress({ current: 0, total: lines.length });
-      
-      const results = [];
+      const rows: Prediction[] = [];
       for (let i = 0; i < lines.length; i++) {
-        setBatchProgress(prev => ({ ...prev, current: i + 1 }));
+        setProgress({ current: i + 1, total: lines.length });
+        const msg = lines[i].trim().substring(0, 5000);
         try {
-          const res = await axios.post(`${API_URL}/api/v1/tickets/predict`, { text: lines[i].substring(0, 5000) });
-          results.push({
-            Text: lines[i],
-            Category: res.data.category,
-            Priority: res.data.priority,
-            Confidence: `${(res.data.confidence * 100).toFixed(1)}%`,
-            Explainability: res.data.explainability
-          });
-          
-          const newEntry = {
-            text: lines[i],
-            category: res.data.category,
-            priority: res.data.priority,
-            confidence: res.data.confidence,
-            explainability: res.data.explainability,
-            date: new Date().toISOString()
-          };
-          setHistory(prev => [newEntry, ...prev].slice(0, 15));
-          
-        } catch (err: any) {
-          const errMsg = err.response?.data?.detail?.[0]?.msg || 'Error';
-          results.push({ Text: lines[i], Category: lang === 'tr' ? `Hata: ${errMsg}` : `Error: ${errMsg}`, Priority: '-', Confidence: '-' });
+          const res = await axios.post(PREDICT_URL, { text: msg });
+          const pred: Prediction = { text: msg, ...res.data, explainability: undefined, date: new Date().toISOString() };
+          rows.push(pred);
+          setHistory(prev => [pred, ...prev].slice(0, 15));
+        } catch {
+          setBatchErrors(n => n + 1);
         }
-        setBatchResults([...results]);
+        setBatch([...rows]);
       }
-    } catch (err) {
-      setError(lang === 'tr' ? 'Dosya işlenemedi.' : 'Failed to process file.');
+    } catch {
+      setError(t.fileError);
     } finally {
       setIsBatching(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -176,475 +261,302 @@ function App() {
   };
 
   const downloadCSV = () => {
-    if (batchResults.length === 0) return;
-    const csv = Papa.unparse(batchResults);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8-sig;' }); // Added BOM for Excel Turkish chars
-    const url = URL.createObjectURL(blob);
+    const csv = Papa.unparse(batch.map(b => ({
+      text: b.text, category: b.category, priority: b.priority, confidence: `${(b.confidence * 100).toFixed(1)}%`,
+    })));
+    // BOM so Excel opens Turkish characters correctly.
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', 'batch_results.csv');
-    document.body.appendChild(link);
+    link.download = 'yonlendirme_sonuclari.csv';
     link.click();
-    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  // Translations
-  const t = {
-    title: lang === 'tr' ? 'Destek Talebi Sınıflandırma' : 'Support Ticket Classification',
-    desc: lang === 'tr' ? 'Yapay zeka ile müşteri taleplerinin kategorisini ve önceliğini otomatik belirleyin.' : 'Automatically predict category and priority of tickets using AI.',
-    single: lang === 'tr' ? 'Tekli Analiz' : 'Single Analysis',
-    batch: lang === 'tr' ? 'Toplu (Batch) Yükleme' : 'Batch Upload',
-    placeholder: lang === 'tr' ? "Müşterinin mesajını buraya girin... (Örn: Dün aldığım ürünü iade etmek istiyorum.)" : "Enter customer message... (e.g., I want to return the product I bought yesterday.)",
-    analyze: lang === 'tr' ? 'Yapay Zeka ile Analiz Et' : 'Analyze with AI',
-    results: lang === 'tr' ? 'Analiz Sonuçları' : 'Analysis Results',
-    uploadTitle: lang === 'tr' ? 'Yüklemek için tıklayın (.csv veya .txt)' : 'Click to upload (.csv or .txt)',
-    download: lang === 'tr' ? 'CSV İndir' : 'Download CSV',
-    processing: lang === 'tr' ? 'Talepler işleniyor...' : 'Processing tickets...',
-    uploadAnother: lang === 'tr' ? 'Başka bir dosya yükle' : 'Upload another file',
-    systemStatus: lang === 'tr' ? 'Sistem Durumu' : 'System Status',
-    theme: lang === 'tr' ? 'Tema' : 'Theme',
-    language: lang === 'tr' ? 'Dil' : 'Language',
-    category: lang === 'tr' ? 'Kategori' : 'Category',
-    priority: lang === 'tr' ? 'Öncelik' : 'Priority',
-    confidence: lang === 'tr' ? 'Güven' : 'Confidence',
-    text: lang === 'tr' ? 'Metin' : 'Text',
-    records: lang === 'tr' ? 'kayıt işlendi' : 'records processed',
-    apiOnline: lang === 'tr' ? 'API Aktif' : 'API Online',
-    apiOffline: lang === 'tr' ? 'API Çevrimdışı' : 'API Offline',
-    history: lang === 'tr' ? 'Geçmiş Analizler' : 'Recent Analyses',
-    clearHistory: lang === 'tr' ? 'Geçmişi Temizle' : 'Clear History',
-    systemManagement: lang === 'tr' ? 'Sistem Yönetimi' : 'System Management'
-  };
-
-  const translateVal = (val: string) => {
-    if (lang === 'en') return val;
-    const map: Record<string, string> = {
-      'Account Management': 'Hesap Yönetimi',
-      'Billing': 'Fatura ve Ödeme',
-      'General Inquiry': 'Genel Soru',
-      'Refund': 'İade',
-      'Technical Issue': 'Teknik Sorun',
-      'critical': 'Kritik',
-      'high': 'Yüksek',
-      'medium': 'Orta',
-      'low': 'Düşük'
-    };
-    return map[val] || val;
-  };
-
-  const getPriorityStyles = (p: string, themeStr: string) => {
-    if (!p) return { text: 'text-amber-500', bg: themeStr === 'dark' ? 'bg-amber-500/10' : 'bg-amber-50', border: 'border-amber-500/20' };
-    const pLower = p.toLowerCase();
-    if (pLower.includes('critical') || pLower.includes('kritik')) return { text: 'text-red-500', bg: themeStr === 'dark' ? 'bg-red-500/10' : 'bg-red-50', border: 'border-red-500/20' };
-    if (pLower.includes('high') || pLower.includes('yüksek')) return { text: 'text-orange-500', bg: themeStr === 'dark' ? 'bg-orange-500/10' : 'bg-orange-50', border: 'border-orange-500/20' };
-    if (pLower.includes('medium') || pLower.includes('orta')) return { text: 'text-blue-500', bg: themeStr === 'dark' ? 'bg-blue-500/10' : 'bg-blue-50', border: 'border-blue-500/20' };
-    if (pLower.includes('low') || pLower.includes('düşük')) return { text: 'text-slate-500', bg: themeStr === 'dark' ? 'bg-slate-500/10' : 'bg-slate-50', border: 'border-slate-500/20' };
-    return { text: 'text-amber-500', bg: themeStr === 'dark' ? 'bg-amber-500/10' : 'bg-amber-50', border: 'border-amber-500/20' };
-  };
-
-  // Theming classes
-  const bgMain = theme === 'dark' ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-800';
-  const bgCard = theme === 'dark' ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200';
-  const textMuted = theme === 'dark' ? 'text-slate-400' : 'text-slate-500';
-  const bgSidebar = theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200';
-  const inputBg = theme === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-50 border-slate-200 text-slate-700';
+  const healthDot = { ok: 'bg-p-medium', loading: 'bg-p-high', down: 'bg-p-critical', checking: 'bg-p-low' }[health];
+  const healthText = { ok: t.apiOk, loading: t.apiLoading, down: t.apiDown, checking: '…' }[health];
 
   return (
-    <div className={`min-h-screen font-sans flex transition-colors ${bgMain}`}>
-      {/* Sidebar - Sticky & Collapsible */}
-      <div className={`sticky top-0 h-screen flex-shrink-0 transition-all duration-300 border-r shadow-sm z-20 flex flex-col ${bgSidebar} ${sidebarOpen ? 'w-72 p-6' : 'w-20 p-4 items-center'}`}>
-        <div className={`flex items-center text-indigo-500 font-bold text-xl mb-8 ${sidebarOpen ? 'gap-3' : 'justify-center'}`}>
-          <Activity className="w-6 h-6 flex-shrink-0" />
-          {sidebarOpen && <span>Ticket AI</span>}
-        </div>
-        
-        {sidebarOpen ? (
-          <div className="mb-6">
-            <h3 className={`text-xs font-semibold uppercase tracking-wider mb-3 flex items-center gap-2 ${textMuted}`}>
-              <Settings className="w-4 h-4" /> {t.systemStatus}
-            </h3>
-            <div className={`flex items-center gap-2 text-sm px-3 py-2 rounded-md ${health === 'ok' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-red-500/10 text-red-600'}`}>
-              {health === 'ok' ? <CheckCircle className="w-4 h-4 flex-shrink-0" /> : <AlertCircle className="w-4 h-4 flex-shrink-0" />}
-              <span>{health === 'ok' ? t.apiOnline : t.apiOffline}</span>
-            </div>
+    <div className="min-h-screen bg-paper text-ink">
+      <header className="border-b border-rule bg-sheet">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-8 gap-y-3 px-5 py-4 sm:px-8">
+          <div className="mr-auto">
+            <h1 className="font-display text-3xl font-bold leading-none tracking-tight">{t.product}</h1>
+            <p className="mt-1 text-sm text-muted">{t.tagline}</p>
           </div>
-        ) : (
-          <div className={`p-2 rounded-full ${health === 'ok' ? 'text-emerald-500 bg-emerald-500/10' : 'text-red-500 bg-red-500/10'} mb-6`} title={health === 'ok' ? t.apiOnline : t.apiOffline}>
-            {health === 'ok' ? <CheckCircle className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-          </div>
-        )}
 
-        {/* System Management Links */}
-        {sidebarOpen ? (
-          <div className="mb-8">
-            <h3 className={`text-xs font-semibold uppercase tracking-wider mb-3 flex items-center gap-2 ${textMuted}`}>
-              <Server className="w-4 h-4" /> {t.systemManagement}
-            </h3>
-            <div className="space-y-1">
-              <button onClick={() => handleStartService('mlflow', 'http://localhost:5000')} className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-slate-500/10 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                <div className="flex items-center gap-2"><Beaker className="w-4 h-4 text-blue-500" /> MLflow</div>
-                <ExternalLink className="w-3 h-3 opacity-50" />
-              </button>
-              <button onClick={() => handleStartService('prometheus', 'http://localhost:9090')} className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-slate-500/10 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                <div className="flex items-center gap-2"><Activity className="w-4 h-4 text-orange-500" /> Prometheus</div>
-                <ExternalLink className="w-3 h-3 opacity-50" />
-              </button>
-              <button onClick={() => handleStartService('grafana', 'http://localhost:3000')} className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-slate-500/10 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                <div className="flex items-center gap-2"><LayoutDashboard className="w-4 h-4 text-amber-500" /> Grafana</div>
-                <ExternalLink className="w-3 h-3 opacity-50" />
-              </button>
-              <button onClick={() => handleStartService('kubernetes', 'http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/')} className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-slate-500/10 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                <div className="flex items-center gap-2"><Box className="w-4 h-4 text-indigo-500" /> Kubernetes</div>
-                <ExternalLink className="w-3 h-3 opacity-50" />
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4 items-center mb-8 w-full border-t border-b border-slate-500/10 py-4">
-            <button onClick={() => handleStartService('mlflow', 'http://localhost:5000')} className="p-2 rounded-md cursor-pointer hover:bg-slate-500/10" title="MLflow">
-              <Beaker className="w-5 h-5 text-blue-500" />
-            </button>
-            <button onClick={() => handleStartService('prometheus', 'http://localhost:9090')} className="p-2 rounded-md cursor-pointer hover:bg-slate-500/10" title="Prometheus">
-              <Activity className="w-5 h-5 text-orange-500" />
-            </button>
-            <button onClick={() => handleStartService('grafana', 'http://localhost:3000')} className="p-2 rounded-md cursor-pointer hover:bg-slate-500/10" title="Grafana">
-              <LayoutDashboard className="w-5 h-5 text-amber-500" />
-            </button>
-            <button onClick={() => handleStartService('kubernetes', 'http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/')} className="p-2 rounded-md cursor-pointer hover:bg-slate-500/10" title="Kubernetes">
-              <Box className="w-5 h-5 text-indigo-500" />
-            </button>
-          </div>
-        )}
+          <nav aria-label={t.services} className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <span className="text-muted">{t.services}:</span>
+            {SERVICES.map(s => (
+              <a key={s.name} href={s.url} target="_blank" rel="noreferrer"
+                 className="inline-flex items-center gap-1 font-bold text-route underline-offset-4 hover:underline">
+                {s.name}<ExternalLink className="h-3.5 w-3.5" aria-hidden />
+              </a>
+            ))}
+          </nav>
 
-        <div className="mt-auto space-y-4 w-full">
-          {sidebarOpen ? (
-            <>
-              <div className="flex items-center justify-between">
-                <span className={`text-sm font-medium ${textMuted}`}>{t.theme}</span>
-                <button onClick={() => setTheme(th => th === 'light' ? 'dark' : 'light')} className="p-2 rounded-lg bg-slate-500/10 hover:bg-slate-500/20 transition-colors cursor-pointer">
-                  {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-2 text-sm" role="status">
+              <span className={`h-2.5 w-2.5 rounded-full ${healthDot}`} aria-hidden />
+              {healthText}
+            </span>
+            <div className="flex overflow-hidden rounded border border-rule text-sm font-bold">
+              {(['tr', 'en'] as Lang[]).map(l => (
+                <button key={l} onClick={() => setLang(l)} aria-pressed={lang === l}
+                        className={`cursor-pointer px-2.5 py-1 ${lang === l ? 'bg-ink text-sheet' : 'text-muted hover:text-ink'}`}>
+                  {l.toUpperCase()}
                 </button>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className={`text-sm font-medium ${textMuted}`}>{t.language}</span>
-                <button onClick={() => setLang(l => l === 'tr' ? 'en' : 'tr')} className="px-3 py-1.5 rounded-lg bg-slate-500/10 hover:bg-slate-500/20 transition-colors cursor-pointer flex items-center gap-2 text-sm font-bold tracking-wide">
-                  <Globe className="w-4 h-4" /> {lang.toUpperCase()}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-col gap-4 items-center">
-              <button onClick={() => setTheme(th => th === 'light' ? 'dark' : 'light')} className="p-3 rounded-full bg-slate-500/10 hover:bg-slate-500/20 transition-colors cursor-pointer" title={t.theme}>
-                {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
-              </button>
-              <button onClick={() => setLang(l => l === 'tr' ? 'en' : 'tr')} className="p-3 rounded-full bg-slate-500/10 hover:bg-slate-500/20 transition-colors cursor-pointer text-xs font-bold" title={t.language}>
-                {lang.toUpperCase()}
-              </button>
+              ))}
             </div>
-          )}
+            <button onClick={() => setTheme(th => (th === 'light' ? 'dark' : 'light'))} title={t.theme} aria-label={t.theme}
+                    className="cursor-pointer rounded border border-rule p-1.5 text-muted hover:text-ink">
+              {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
-      </div>
-      
-      {/* Sidebar Toggle Button (floating next to sidebar) */}
-      <button 
-        onClick={() => setSidebarOpen(!sidebarOpen)} 
-        className={`fixed left-0 top-6 z-30 p-1.5 rounded-r-lg bg-indigo-500 text-white shadow-md hover:bg-indigo-600 transition-all cursor-pointer ${sidebarOpen ? 'translate-x-72' : 'translate-x-20'}`}
-      >
-        {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-      </button>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col py-10 px-6 sm:px-10">
-        <div className="w-full max-w-[1400px] mx-auto">
-          <header className="mb-8">
-            <h1 className="text-3xl font-extrabold mb-2 tracking-tight">{t.title}</h1>
-            <p className={textMuted}>{t.desc}</p>
-          </header>
+        <div className="mx-auto flex max-w-7xl gap-6 px-5 sm:px-8" role="tablist">
+          {([['single', t.single], ['batch', t.batch], ['history', `${t.history} (${history.length})`]] as const).map(([key, name]) => (
+            <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
+                    className={`-mb-px cursor-pointer border-b-[3px] pb-2.5 pt-1 text-[15px] font-bold ${tab === key ? 'border-route text-ink' : 'border-transparent text-muted hover:text-ink'}`}>
+              {name}
+            </button>
+          ))}
+        </div>
+      </header>
 
-          <div className={`rounded-2xl shadow-sm border overflow-hidden mb-8 transition-colors ${bgCard}`}>
-            <div className="flex border-b border-slate-500/10">
-              <button 
-                onClick={() => setActiveTab('single')}
-                className={`flex-1 py-4 text-sm font-medium transition-colors cursor-pointer ${activeTab === 'single' ? 'text-indigo-500 border-b-2 border-indigo-500' : `${textMuted} hover:text-indigo-400`}`}
-              >
-                {t.single}
-              </button>
-              <button 
-                onClick={() => setActiveTab('batch')}
-                className={`flex-1 py-4 text-sm font-medium transition-colors cursor-pointer ${activeTab === 'batch' ? 'text-indigo-500 border-b-2 border-indigo-500' : `${textMuted} hover:text-indigo-400`}`}
-              >
-                {t.batch}
-              </button>
-              <button 
-                onClick={() => setActiveTab('history')}
-                className={`flex-1 py-4 text-sm font-medium transition-colors cursor-pointer ${activeTab === 'history' ? 'text-indigo-500 border-b-2 border-indigo-500' : `${textMuted} hover:text-indigo-400`}`}
-              >
-                {t.history}
-              </button>
-            </div>
+      <main className="mx-auto max-w-7xl px-5 py-8 sm:px-8">
+        {tab === 'single' && (
+          <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <section>
+              <label htmlFor="msg" className="mb-2 block text-[15px] font-bold">{t.message}</label>
+              <textarea id="msg" value={text} onChange={e => setText(e.target.value)} placeholder={t.placeholder}
+                        onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) handleAnalyze(); }}
+                        className="block h-56 w-full resize-y rounded-md border border-rule bg-sheet p-4 text-[17px] leading-relaxed placeholder:text-muted focus:border-route focus:outline-none" />
 
-            <div className="p-8">
-              {activeTab === 'single' && (
-                <div className="space-y-4">
-                  <textarea
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder={t.placeholder}
-                    className={`w-full h-40 p-4 border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none resize-none transition-colors ${inputBg}`}
-                  />
-                  {error && (
-                    <div className="flex items-center gap-2 text-sm text-red-600 bg-red-500/10 p-3 rounded-lg border border-red-500/20">
-                      <AlertTriangle className="w-5 h-5 flex-shrink-0" /> {error}
-                    </div>
-                  )}
-                  <div className="flex justify-end">
-                    <button
-                      onClick={handleAnalyze}
-                      disabled={loading}
-                      className={`cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-medium flex items-center gap-2 ${loading ? 'opacity-70 pointer-events-none' : ''}`}
-                    >
-                      {loading ? <div className="w-5 h-5 border-2 border-t-transparent rounded-full animate-spin" /> : <Send className="w-4 h-4" />}
-                      {t.analyze}
+              <div className="mt-4 flex flex-wrap items-center gap-4">
+                <button onClick={handleAnalyze} disabled={loading}
+                        className="cursor-pointer rounded-md bg-route px-6 py-3 text-[17px] font-bold text-route-ink hover:opacity-90 disabled:cursor-wait disabled:opacity-60">
+                  {loading ? `${t.analyzing}…` : t.analyze}
+                </button>
+                <span className="text-sm text-muted">Ctrl + Enter</span>
+              </div>
+              {error && <p role="alert" className="mt-4 border-l-4 border-p-critical bg-sheet px-4 py-3 text-[15px]">{error}</p>}
+
+              <div className="mb-3 mt-8 flex items-center gap-4">
+                <h2 className="text-[15px] font-bold">{t.examples}</h2>
+                <div className="flex overflow-hidden rounded border border-rule text-sm font-bold" role="group" aria-label={t.examples}>
+                  {(['tr', 'en', 'de'] as ExLang[]).map(l => (
+                    <button key={l} onClick={() => setExLang(l)} aria-pressed={exLang === l}
+                            className={`cursor-pointer px-2.5 py-1 ${exLang === l ? 'bg-ink text-sheet' : 'bg-sheet text-muted hover:text-ink'}`}>
+                      {l.toUpperCase()}
                     </button>
-                  </div>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {EXAMPLES.filter(ex => ex.lang === exLang).map(ex => (
+                  <button key={ex.label.en} onClick={() => { setText(ex.text); setError(''); }}
+                          className={`cursor-pointer rounded-full border px-3 py-1.5 text-sm ${text === ex.text ? 'border-route bg-route text-route-ink' : 'border-rule bg-sheet hover:border-route'}`}>
+                    {ex.label[lang]}
+                  </button>
+                ))}
+              </div>
+            </section>
 
-                  {result && (
-                    <div className="flex flex-col w-full">
-                    {result.explainability && Object.keys(result.explainability).length > 0 && (
-                      <div className="mt-6 pt-4 border-t border-slate-500/20">
-                        <h4 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                          <Zap className="w-4 h-4 text-purple-400" /> 
-                          {lang === 'tr' ? 'Model Açıklanabilirliği (SHAP / LIME)' : 'Model Explainability (SHAP / LIME)'}
-                        </h4>
-                        <div className="flex flex-wrap gap-2">
-                          {Object.entries(result.explainability).map(([word, score]) => (
-                            <div key={word} className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${theme === 'dark' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-800'}`}>
-                              <span>{word}</span>
-                              <span className={`opacity-80 px-1.5 py-0.5 rounded text-[10px] ${
-                                (score as number) > 0.7 ? 'bg-red-500/20 text-red-500' :
-                                (score as number) > 0.4 ? 'bg-orange-500/20 text-orange-500' :
-                                'bg-blue-500/20 text-blue-500'
-                              }`}>
-                                {(score as number).toFixed(2)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="mt-8 pt-8 border-t border-slate-500/10 grid grid-cols-1 md:grid-cols-3 gap-6">
-                      <div className={`p-5 rounded-2xl border border-indigo-500/20 ${theme === 'dark' ? 'bg-indigo-500/10' : 'bg-indigo-50'}`}>
-                        <p className="text-xs text-indigo-500 font-semibold uppercase mb-1">{t.category}</p>
-                        <p className="text-xl font-bold text-indigo-500">{translateVal(result.category)}</p>
-                      </div>
-                      <div className={`p-5 rounded-2xl border ${getPriorityStyles(result.priority, theme).border} ${getPriorityStyles(result.priority, theme).bg}`}>
-                        <p className={`text-xs font-semibold uppercase mb-1 ${getPriorityStyles(result.priority, theme).text}`}>{t.priority}</p>
-                        <p className={`text-xl font-bold capitalize ${getPriorityStyles(result.priority, theme).text}`}>{translateVal(result.priority)}</p>
-                      </div>
-                      <div className={`p-5 rounded-2xl border border-emerald-500/20 ${theme === 'dark' ? 'bg-emerald-500/10' : 'bg-emerald-50'}`}>
-                        <p className="text-xs text-emerald-500 font-semibold uppercase mb-1">{t.confidence}</p>
-                        <p className="text-xl font-bold text-emerald-500">{(result.confidence * 100).toFixed(1)}%</p>
-                      </div>
-                    </div>
-                    </div>
-                  )}
+            <section aria-live="polite">
+              {result ? (
+                <RoutingSlip key={result.date} p={result} explaining={explaining} t={t} label={label} />
+              ) : (
+                <div className="rounded-md border-2 border-dashed border-rule px-8 py-16 text-center">
+                  <p className="font-display text-2xl font-bold">{t.emptyText}</p>
+                  <p className="mt-2 text-muted">{t.emptyHint}</p>
                 </div>
               )}
-
-              {activeTab === 'batch' && (
-                <div>
-                  <input type="file" accept=".csv,.txt" ref={fileInputRef} className="hidden" onChange={processBatchFile} />
-                  
-                  {!isBatching && batchResults.length === 0 && (
-                    <div 
-                      onClick={() => fileInputRef.current?.click()}
-                      className={`py-12 flex flex-col items-center border-2 border-dashed rounded-2xl cursor-pointer group transition-colors ${theme === 'dark' ? 'border-slate-700 hover:border-indigo-500 hover:bg-indigo-500/5' : 'border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50'}`}
-                    >
-                      <Upload className="w-10 h-10 text-slate-400 group-hover:text-indigo-500 mb-4" />
-                      <p className="font-medium group-hover:text-indigo-500">{t.uploadTitle}</p>
-                    </div>
-                  )}
-
-                  {isBatching && (
-                    <div className="py-12 flex flex-col items-center">
-                      <div className="w-12 h-12 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin mb-4" />
-                      <p className="font-medium">{t.processing}</p>
-                      <p className={`text-sm ${textMuted}`}>{batchProgress.current} / {batchProgress.total}</p>
-                    </div>
-                  )}
-
-                  {batchResults.length > 0 && !isBatching && (
-                    <div>
-                      <div className="flex justify-between items-center mb-4">
-                        <p className={`text-sm font-medium ${textMuted}`}>{batchResults.length} {t.records}</p>
-                        <button onClick={downloadCSV} className="flex items-center gap-2 text-sm text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg font-medium transition-colors cursor-pointer">
-                          <Download className="w-4 h-4" /> {t.download}
-                        </button>
-                      </div>
-                      
-                      {/* TABLE */}
-                      <div className={`overflow-x-auto border rounded-xl ${theme === 'dark' ? 'border-slate-700' : 'border-slate-200'}`}>
-                        <table className="w-full text-sm text-left table-fixed">
-                          <thead className={`text-xs uppercase ${theme === 'dark' ? 'bg-slate-900 text-slate-400 border-b border-slate-700' : 'bg-slate-50 text-slate-500 border-b border-slate-200'}`}>
-                            <tr>
-                              <th className="px-6 py-4 w-[55%]">{t.text}</th>
-                              <th className="px-6 py-4 w-[15%]">{t.category}</th>
-                              <th className="px-6 py-4 w-[15%]">{t.priority}</th>
-                              <th className="px-6 py-4 w-[15%]">{t.confidence}</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-500/10">
-                            {batchResults.map((r, i) => {
-                              return (
-                                <tr key={i} className={theme === 'dark' ? 'hover:bg-slate-800/50' : 'hover:bg-slate-50'}>
-                                  <td 
-                                    className="px-6 py-4 cursor-pointer group"
-                                    onClick={() => setModalData({ Text: r.Text, Category: r.Category, Priority: r.Priority, Confidence: r.Confidence, Explainability: r.Explainability })}
-                                  >
-                                    <div className={`text-sm truncate transition-colors ${theme === 'dark' ? 'group-hover:text-indigo-400' : 'group-hover:text-indigo-600'}`}>
-                                      {r.Text}
-                                    </div>
-                                  </td>
-                                  <td className={`px-6 py-4 font-medium truncate ${r.Category.includes('Hata') || r.Category.includes('Error') ? 'text-red-500' : 'text-indigo-500'}`}>{translateVal(r.Category)}</td>
-                                  <td className={`px-6 py-4 truncate capitalize font-semibold ${getPriorityStyles(r.Priority, theme).text}`}>{translateVal(r.Priority)}</td>
-                                  <td className="px-6 py-4 truncate">{r.Confidence}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                      <button 
-                        onClick={() => setBatchResults([])}
-                        className={`mt-4 text-sm underline cursor-pointer ${textMuted} hover:text-indigo-500`}
-                      >
-                        {t.uploadAnother}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {activeTab === 'history' && (
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <p className={`text-sm font-medium ${textMuted}`}>{history.length} {t.records}</p>
-                    {history.length > 0 && (
-                      <button onClick={() => setHistory([])} className={`text-sm underline cursor-pointer text-red-500 hover:text-red-600`}>
-                        {t.clearHistory}
-                      </button>
-                    )}
-                  </div>
-
-                  {history.length === 0 ? (
-                    <div className={`py-12 text-center text-sm ${textMuted}`}>
-                      {lang === 'tr' ? 'Henüz hiç analiz yapmadınız.' : 'No recent analyses.'}
-                    </div>
-                  ) : (
-                    <div className={`overflow-x-auto border rounded-xl ${theme === 'dark' ? 'border-slate-700' : 'border-slate-200'}`}>
-                      <table className="w-full text-sm text-left table-fixed">
-                        <thead className={`text-xs uppercase ${theme === 'dark' ? 'bg-slate-900 text-slate-400 border-b border-slate-700' : 'bg-slate-50 text-slate-500 border-b border-slate-200'}`}>
-                          <tr>
-                            <th className="px-6 py-4 w-[50%]">{t.text}</th>
-                            <th className="px-6 py-4 w-[15%]">{t.category}</th>
-                            <th className="px-6 py-4 w-[15%]">{t.priority}</th>
-                            <th className="px-6 py-4 w-[20%]">Tarih / Date</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-500/10">
-                          {history.map((h, i) => (
-                            <tr key={i} className={theme === 'dark' ? 'hover:bg-slate-800/50' : 'hover:bg-slate-50'}>
-                              <td 
-                                className="px-6 py-4 cursor-pointer group"
-                                onClick={() => setModalData({ Text: h.text, Category: h.category, Priority: h.priority, Confidence: `${(h.confidence * 100).toFixed(1)}%`, Explainability: h.explainability })}
-                              >
-                                <div className={`text-sm truncate transition-colors ${theme === 'dark' ? 'group-hover:text-indigo-400' : 'group-hover:text-indigo-600'}`}>
-                                  {h.text}
-                                </div>
-                              </td>
-                              <td className="px-6 py-4 font-medium truncate text-indigo-500">{translateVal(h.category)}</td>
-                              <td className={`px-6 py-4 truncate capitalize font-semibold ${getPriorityStyles(h.priority, theme).text}`}>{translateVal(h.priority)}</td>
-                              <td className={`px-6 py-4 truncate text-xs ${textMuted}`}>
-                                {new Date(h.date).toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US')}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            </section>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Modal for viewing full text */}
-      {modalData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm" onClick={() => setModalData(null)}>
-          <div 
-            className={`w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden flex flex-col ${theme === 'dark' ? 'bg-slate-800 border border-slate-700' : 'bg-white'}`} 
-            onClick={e => e.stopPropagation()}
-          >
-            <div className={`p-4 border-b flex justify-between items-center ${theme === 'dark' ? 'border-slate-700 bg-slate-800/50' : 'border-slate-100 bg-slate-50'}`}>
-              <h3 className="font-bold text-lg">{t.text}</h3>
-              <button onClick={() => setModalData(null)} className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors cursor-pointer ${theme === 'dark' ? 'hover:bg-slate-700' : 'hover:bg-slate-200'}`}>
-                ✕
+        {tab === 'batch' && (
+          <section>
+            <input type="file" accept=".csv,.txt" ref={fileInputRef} className="hidden" onChange={processBatchFile} />
+            {error && <p role="alert" className="mb-4 border-l-4 border-p-critical bg-sheet px-4 py-3 text-[15px]">{error}</p>}
+
+            {!isBatching && batch.length === 0 && (
+              <button onClick={() => fileInputRef.current?.click()}
+                      className="flex w-full cursor-pointer flex-col items-center rounded-md border-2 border-dashed border-rule bg-sheet px-6 py-16 hover:border-route">
+                <Upload className="mb-3 h-8 w-8 text-route" aria-hidden />
+                <span className="font-display text-2xl font-bold">{t.upload}</span>
+                <span className="mt-2 max-w-xl text-center text-muted">{t.uploadHint}</span>
               </button>
-            </div>
-            <div className="p-6 overflow-y-auto max-h-[60vh] custom-scrollbar">
-              <p className={`text-base leading-relaxed whitespace-pre-wrap ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
-                {modalData.Text}
-              </p>
-            </div>
-            
-            {modalData.isLoadingExplain ? (
-                <div className={`p-6 border-t flex items-center justify-center gap-2 ${theme === 'dark' ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
-                  <Zap className="w-4 h-4 animate-pulse text-purple-400" />
-                  <span className="text-sm font-medium animate-pulse">{lang === 'tr' ? 'Açıklanabilirlik hesaplanıyor...' : 'Calculating explainability...'}</span>
-                </div>
-              ) : modalData.Explainability && Object.keys(modalData.Explainability).length > 0 ? (
-                <div className={`p-6 border-t ${theme === 'dark' ? 'border-slate-700' : 'border-slate-200'}`}>
-                  <h4 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                    <Zap className="w-4 h-4 text-purple-400" /> 
-                    {lang === 'tr' ? 'Model Açıklanabilirliği (SHAP / LIME)' : 'Model Explainability (SHAP / LIME)'}
-                  </h4>
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(modalData.Explainability).map(([word, score]) => (
-                      <div key={word} className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${theme === 'dark' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-800'}`}>
-                        <span>{word}</span>
-                        <span className={`opacity-80 px-1.5 py-0.5 rounded text-[10px] ${
-                          (score as number) > 0.7 ? 'bg-red-500/20 text-red-500' :
-                          (score as number) > 0.4 ? 'bg-orange-500/20 text-orange-500' :
-                          'bg-blue-500/20 text-blue-500'
-                        }`}>
-                          {(score as number).toFixed(2)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+            )}
 
-              <div className={`grid grid-cols-3 divide-x ${theme === 'dark' ? 'divide-slate-700 border-slate-700 bg-slate-900/50' : 'divide-slate-200 border-slate-200 bg-slate-50'} border-t`}>
-              <div className="p-4 text-center flex flex-col justify-center">
-                <p className={`text-xs font-semibold uppercase mb-1 tracking-wider ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>{t.category}</p>
-                <p className={`text-lg font-bold ${modalData.Category.includes('Hata') || modalData.Category.includes('Error') ? 'text-red-500' : 'text-indigo-500'}`}>{translateVal(modalData.Category)}</p>
+            {isBatching && (
+              <div className="rounded-md border border-rule bg-sheet px-6 py-10">
+                <p className="font-display text-2xl font-bold">{t.processing}: {progress.current} / {progress.total}</p>
+                <div className="mt-4 h-2 overflow-hidden rounded bg-paper">
+                  <div className="h-full bg-route transition-[width]" style={{ width: `${progress.total ? (progress.current / progress.total) * 100 : 0}%` }} />
+                </div>
               </div>
-              <div className="p-4 text-center flex flex-col justify-center">
-                <p className={`text-xs font-semibold uppercase mb-1 tracking-wider ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>{t.priority}</p>
-                <p className={`text-lg font-bold capitalize ${getPriorityStyles(modalData.Priority, theme).text}`}>{translateVal(modalData.Priority)}</p>
-              </div>
-              <div className="p-4 text-center flex flex-col justify-center">
-                <p className={`text-xs font-semibold uppercase mb-1 tracking-wider ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>{t.confidence}</p>
-                <p className="text-lg font-bold text-emerald-500">{modalData.Confidence}</p>
-              </div>
-            </div>
+            )}
+
+            {!isBatching && batch.length > 0 && (
+              <>
+                <div className="mb-4 flex flex-wrap items-center gap-4">
+                  <p className="mr-auto text-[15px]">
+                    <strong>{batch.length}</strong> {t.rows}
+                    {batchErrors > 0 && <span className="text-p-critical"> ({batchErrors} ✕)</span>}
+                  </p>
+                  <button onClick={() => fileInputRef.current?.click()} className="cursor-pointer text-[15px] font-bold text-route underline-offset-4 hover:underline">{t.another}</button>
+                  <button onClick={downloadCSV} className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-route px-4 py-2 font-bold text-route-ink hover:opacity-90">
+                    <Download className="h-4 w-4" aria-hidden /> {t.download}
+                  </button>
+                </div>
+                <ResultTable rows={batch} t={t} label={label} onOpen={openModal} />
+              </>
+            )}
+          </section>
+        )}
+
+        {tab === 'history' && (
+          <section>
+            {history.length === 0 ? (
+              <p className="rounded-md border-2 border-dashed border-rule px-6 py-12 text-center text-muted">{t.emptyHistory}</p>
+            ) : (
+              <>
+                <div className="mb-4 flex items-center">
+                  <p className="mr-auto text-[15px]"><strong>{history.length}</strong> {t.rows}</p>
+                  <button onClick={() => setHistory([])} className="cursor-pointer text-[15px] font-bold text-p-critical underline-offset-4 hover:underline">{t.clear}</button>
+                </div>
+                <ResultTable rows={history} t={t} label={label} onOpen={openModal} showDate lang={lang} />
+              </>
+            )}
+          </section>
+        )}
+      </main>
+
+      {modal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4" onClick={() => setModal(null)}>
+          <div role="dialog" aria-modal="true" className="relative max-h-[90vh] w-full max-w-2xl overflow-y-auto thin-scroll" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setModal(null)} aria-label="Kapat / Close" autoFocus
+                    className="absolute right-3 top-5 z-10 cursor-pointer rounded p-1.5 text-muted hover:bg-paper hover:text-ink">
+              <X className="h-5 w-5" />
+            </button>
+            <RoutingSlip p={modal} explaining={!!modal.loadingExplain} t={t} label={label} showText />
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+type SlipProps = { p: Prediction; explaining: boolean; t: typeof COPY['tr']; label: (v: string) => string; showText?: boolean };
+
+function RoutingSlip({ p, explaining, t, label, showText }: SlipProps) {
+  // Hide near-zero LIME words ("der", "the") that would render as empty bars.
+  const words = Object.entries(p.explainability || {}).filter(([, v]) => v >= 0.01).sort((a, b) => b[1] - a[1]);
+  const max = words[0]?.[1] || 1;
+  return (
+    <article className="slip-print rounded-b-md bg-sheet shadow-[0_1px_0_var(--rule),0_12px_32px_-18px_rgba(24,33,43,0.35)]">
+      <div className="perforation bg-sheet" aria-hidden />
+      <div className="px-7 pb-6 pt-4">
+        <p className="text-[15px] text-muted">{t.routeTo}</p>
+        <p className="font-display text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">{label(p.category)}</p>
+
+        <div className="mt-6 flex flex-wrap items-end gap-x-10 gap-y-4 border-t border-rule pt-5">
+          <div>
+            <p className="mb-1.5 text-[15px] text-muted">{t.priority}</p>
+            <span className={`priority-tag font-display text-2xl font-bold ${PRIORITY_BG[p.priority] || 'bg-p-low'}`}>{label(p.priority)}</span>
+          </div>
+          <div className="min-w-48 flex-1">
+            <p className="mb-1.5 text-[15px] text-muted">
+              {t.confidence} <span className="text-sm">({t.confidenceNote})</span>
+            </p>
+            <div className="flex items-center gap-3">
+              <span className="font-display text-3xl font-bold tabular-nums">{(p.confidence * 100).toFixed(1)}%</span>
+              <div className="h-2 flex-1 rounded bg-paper">
+                <div className="h-full rounded bg-ink" style={{ width: `${p.confidence * 100}%` }} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {showText && (
+        <div className="border-t border-dashed border-rule px-7 py-5">
+          <p className="mb-2 text-[15px] text-muted">{t.text}</p>
+          <p className="whitespace-pre-wrap text-[16px] leading-relaxed">{p.text}</p>
+        </div>
+      )}
+
+      <div className="border-t border-dashed border-rule px-7 py-5">
+        <p className="mb-3 text-[15px] font-bold">{t.why}</p>
+        {explaining || p.explainability === undefined ? (
+          <p className="animate-pulse text-muted">{t.explaining}</p>
+        ) : words.length === 0 ? (
+          <p className="text-muted">{t.noExplain}</p>
+        ) : (
+          <ul className="space-y-2">
+            {words.map(([key, score]) => {
+              const [, word, method] = key.match(/^(.*?)\s*(?:\((\w+)\))?$/) || [key, key, ''];
+              return (
+                <li key={key} className="grid grid-cols-[minmax(6rem,10rem)_1fr_3.5rem] items-center gap-3">
+                  <span className="truncate font-bold" title={key}>{word}</span>
+                  <span className="h-3 rounded-sm bg-paper">
+                    <span className={`block h-full rounded-sm ${method === 'LIME' ? 'bg-p-medium' : 'bg-route'}`} style={{ width: `${(score / max) * 100}%` }} />
+                  </span>
+                  <span className="text-right text-sm tabular-nums text-muted">{score.toFixed(2)}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {words.length > 0 && (
+          <p className="mt-3 text-sm text-muted">
+            {[...new Set(words.map(([k]) => k.match(/\((\w+)\)$/)?.[1]).filter(Boolean))].join(' + ')}
+          </p>
+        )}
+      </div>
+
+      <p className="border-t border-rule px-7 py-3 text-sm text-muted">{t.model}: {MODEL_NAME}</p>
+    </article>
+  );
+}
+
+type TableProps = { rows: Prediction[]; t: typeof COPY['tr']; label: (v: string) => string; onOpen: (p: Prediction) => void; showDate?: boolean; lang?: Lang };
+
+function ResultTable({ rows, t, label, onOpen, showDate, lang }: TableProps) {
+  return (
+    <div className="overflow-x-auto rounded-md border border-rule bg-sheet">
+      <table className="w-full min-w-[720px] table-fixed text-left text-[15px]">
+        <thead className="border-b border-rule text-muted">
+          <tr>
+            <th className="w-[52%] px-5 py-3 font-bold">{t.text}</th>
+            <th className="w-[18%] px-5 py-3 font-bold">{t.category}</th>
+            <th className="w-[13%] px-5 py-3 font-bold">{t.priority}</th>
+            <th className="w-[17%] px-5 py-3 font-bold">{showDate ? t.date : t.confidence}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={`${r.date}-${i}`} className="border-b border-rule last:border-0 hover:bg-paper/60">
+              <td className="px-5 py-3">
+                <button onClick={() => onOpen(r)} title={t.open} className="block w-full cursor-pointer truncate text-left hover:text-route hover:underline">
+                  {r.text}
+                </button>
+              </td>
+              <td className="truncate px-5 py-3 font-bold">{label(r.category)}</td>
+              <td className={`px-5 py-3 font-bold ${PRIORITY_TEXT[r.priority] || ''}`}>
+                <span className={`mr-2 inline-block h-2.5 w-2.5 rounded-full align-middle ${PRIORITY_BG[r.priority] || 'bg-p-low'}`} aria-hidden />
+                {label(r.priority)}
+              </td>
+              <td className="px-5 py-3 tabular-nums text-muted">
+                {showDate && r.date ? new Date(r.date).toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US') : `${(r.confidence * 100).toFixed(1)}%`}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

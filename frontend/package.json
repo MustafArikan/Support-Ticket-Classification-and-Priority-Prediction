@@ -10,6 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/atkinson-hyperlegible": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
     "axios": "^1.20.0",
     "lucide-react": "^1.41.0",
     "papaparse": "^5.7.0",
