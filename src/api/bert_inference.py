@@ -63,7 +63,7 @@ class BertTicketModel:
         from safetensors.torch import load_file
 
         weights = load_file(os.path.join(model_path, "model.safetensors"))
-        self.model.load_state_dict(weights, strict=False)
+        self.model.load_state_dict(weights)
         self.model.to(self.device)
         self.model.eval()
 

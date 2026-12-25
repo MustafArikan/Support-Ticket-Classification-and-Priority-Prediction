@@ -1,8 +1,34 @@
 # Support Ticket Classification & Priority Prediction
 
-Classify multilingual support tickets with a multi-task transformer and explore the results through API and dashboard implementations.
+Reads an English, German or Turkish support ticket and predicts its category and priority. One fine-tuned multilingual BERT handles four tasks (type, queue, category, priority) in a single forward pass, served through FastAPI with a React dashboard that shows which words drove the decision.
 
-This individual ML engineering project combines research notebooks, FastAPI services, React/Streamlit interfaces, and deployment/monitoring examples. A compatible trained checkpoint is required for inference; this repository does not establish a currently deployed or production-ready service.
+![Dashboard: a login ticket routed to Technical Issue with High priority and the SHAP words behind it](dashboard.jpg)
+
+## Results
+
+Macro-F1 on the held-out test set (4,915 tickets; 22,927 for training, 4,912 for validation):
+
+| Task | Classes | TF-IDF + LinearSVC | mBERT multi-task |
+|---|---:|---:|---:|
+| Type | 4 | 0.854 | **0.891** |
+| Queue | 10 | 0.617 | **0.713** |
+| Category | 5 | 0.665 | **0.758** |
+| Priority | 4 | 0.649 | **0.746** |
+| Average | | 0.696 | **0.777** |
+
+The baseline column takes the better of the plain and class-balanced LinearSVC for each task. The checkpoint was selected on validation, where it averages the same 0.777.
+
+[A second experiment](notebooks/06_xlmr_lora_coral.ipynb) trained XLM-RoBERTa with LoRA (0.95% of parameters trainable), a CORAL ordinal head for priority, and a queue head that also sees the category prediction. It averaged 0.626 on validation, with priority reduced to three classes, so the fully fine-tuned mBERT stayed as the served model.
+
+One prediction without an explanation takes 107 ms at the median and 150 ms at p95 on a laptop CPU (i7-12700H), measured on the model alone without HTTP. SHAP and LIME add roughly 10–20 seconds, so the dashboard shows the prediction first and requests the explanation separately.
+
+## Known Limitations
+
+- **Performance differs by language.** Category macro-F1 on the test set is 0.946 for Turkish, 0.770 for English and 0.613 for German.
+- **`critical` exists only in the Turkish data.** The model never predicted it for an English or German test ticket. In Turkish it finds 425 of 450 critical tickets, but also marks 37 of the 174 non-critical ones as critical.
+- **Some test tickets resemble training tickets.** About 11% of English and 4% of German test tickets share their first 80 characters with a training ticket, so scores on new data may be lower.
+- **The trained checkpoint is not in the repository** (711 MB). Inference needs a compatible file; see [Getting Started](#getting-started).
+- **This is a project, not a running service.** The API has no authentication and allows every CORS origin.
 
 ## Key Features
 
@@ -35,11 +61,11 @@ Python requirements include tested application pins alongside unpinned ML librar
 ├── data/                 # Raw/processed tickets and schema validation script
 ├── notebooks/            # EDA, baselines, neural models, BERT/XLM-R experiments
 ├── src/
-│   ├── api/              # Legacy API used by the default container
+│   ├── api/              # Legacy API
 │   ├── api_onion/
 │   │   ├── core/         # Domain entities, model port, classification use case
 │   │   ├── infrastructure/  # BERT adapter, DI, metrics
-│   │   └── presentation/    # Layered API and routers
+│   │   └── presentation/    # Layered API and routers (used by the container)
 │   └── monitoring/       # Distribution-drift utility
 ├── frontend/             # React dashboard
 ├── app.py                # Streamlit demo
@@ -54,9 +80,9 @@ The APIs load their models independently. Their paths and response fields differ
 | Service | Prediction route | Explanation behavior |
 |---|---|---|
 | Legacy | `POST /predict` | Optional `explanation` is not populated |
-| Layered | `POST /api/v1/tickets/predict` | `explainability` contains attempted SHAP/LIME output |
+| Layered | `POST /api/v1/tickets/predict` | `explainability` contains SHAP/LIME output when the request sets `"explain": true` |
 
-The model uses `bert-base-multilingual-cased`. Both implementations currently expect `models/bert_multitask_checkpoints/checkpoint-20048/model.safetensors` relative to the repository. Label order and architecture must match the checkpoint; an arbitrary safetensors file or XLM-R checkpoint is not compatible. The `type` and `queue` predictions are computed but not exposed by these API response models.
+The model uses `bert-base-multilingual-cased`. Both implementations currently expect `models/bert_multitask_checkpoints/checkpoint-20048/model.safetensors` relative to the repository. Label order and architecture must match the checkpoint; an arbitrary safetensors file or XLM-R checkpoint is not compatible, and loading fails if any weight is missing or unexpected. The `type` and `queue` predictions are computed but not exposed by these API response models.
 
 ## Getting Started
 
@@ -168,16 +194,16 @@ GitHub Actions runs on pushes and pull requests to `main` with read-only reposit
 docker compose up --build
 ```
 
-The default Compose API serves the **legacy** API on port 8000 and mounts `./models` read-only. The React image is served on port 8085, but its default URL targets the **layered** API on port 8001, which Compose does not start. Consequently this is not a fully wired dashboard deployment. Run the layered service separately for a local demonstration or align the API entrypoint, frontend build-time URL, monitoring target, and network routing before deploying.
+Compose serves the **layered** API on port 8001 with `./models` mounted read-only, and the React dashboard on port 8085, which calls it. To run only these two with their dependencies: `docker compose up --build frontend`.
 
 Other Compose ports include MLflow 5000, Prometheus 9090, Grafana 3000, and Loki 3100. Monitoring images use moving tags and several services assume Linux host mounts. Bind/restrict operational ports and configure credentials before any nonlocal use.
 
-Kubernetes runs locally on kind: `bash k8s/kind-up.sh` (needs `kind`, `kubectl` and the `staj-api` image from `docker compose build api`). It mounts `./models` into the node, serves the API at `localhost:8090`, installs metrics-server for the HPA, and opens the Kubernetes Dashboard through `kubectl proxy` on port 8002. Pods request 1 GiB and are limited to 2 GiB of memory, which fits the BERT checkpoint; the first start downloads the base model from Hugging Face.
+Kubernetes runs locally on kind: `bash k8s/kind-up.sh` (needs `kind`, `kubectl` and the `staj-api` image from `docker compose build api`). It mounts `./models` into the node, serves the API at `localhost:8090`, installs metrics-server for the HPA, and opens the Kubernetes Dashboard through `kubectl proxy` on port 8002. Pods request 1.5 GiB and are limited to 2 GiB of memory, which fits the BERT checkpoint; the first start downloads the base model from Hugging Face.
 
 ## Roadmap
 
 - Consolidate the APIs or provide separately tested deployment profiles.
-- Make checkpoint selection configurable and validate full checkpoint compatibility.
+- Make checkpoint selection configurable.
 - Add real-model readiness, explanation, latency, and held-out quality checks.
 - Align Compose/Kubernetes, model storage, metrics, frontend routing, and resource sizing.
 - Add dependency constraints/locks, authentication, restricted CORS, and operational hardening.
